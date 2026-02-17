@@ -1,0 +1,746 @@
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "header.h"
+
+static void normalizeAccountType(char *accountType)
+{
+    size_t i;
+    for (i = 0; accountType[i] != '\0'; ++i)
+    {
+        accountType[i] = (char)tolower((unsigned char)accountType[i]);
+    }
+
+    if (strcmp(accountType, "saving") == 0)
+    {
+        strcpy(accountType, "savings");
+    }
+}
+
+void trimNewline(char *text)
+{
+    size_t len = strlen(text);
+    if (len > 0 && text[len - 1] == '\n')
+    {
+        text[len - 1] = '\0';
+    }
+}
+
+void readLine(const char *prompt, char *buffer, size_t size)
+{
+    while (1)
+    {
+        printf("%s", prompt);
+        if (!fgets(buffer, (int)size, stdin))
+        {
+            buffer[0] = '\0';
+            return;
+        }
+
+        trimNewline(buffer);
+        if (strlen(buffer) == 0)
+        {
+            printf("Input cannot be empty.\n");
+            continue;
+        }
+        return;
+    }
+}
+
+int readInt(const char *prompt, int min, int max)
+{
+    char line[128];
+    char *end;
+    long value;
+
+    while (1)
+    {
+        readLine(prompt, line, sizeof(line));
+        value = strtol(line, &end, 10);
+        if (*end != '\0')
+        {
+            printf("Please enter a valid integer.\n");
+            continue;
+        }
+        if (value < min || value > max)
+        {
+            printf("Please enter a value between %d and %d.\n", min, max);
+            continue;
+        }
+        return (int)value;
+    }
+}
+
+double readDouble(const char *prompt, double minValue)
+{
+    char line[128];
+    char *end;
+    double value;
+
+    while (1)
+    {
+        readLine(prompt, line, sizeof(line));
+        value = strtod(line, &end);
+        if (*end != '\0')
+        {
+            printf("Please enter a valid number.\n");
+            continue;
+        }
+        if (value < minValue)
+        {
+            printf("Please enter a value greater than or equal to %.2f.\n", minValue);
+            continue;
+        }
+        return value;
+    }
+}
+
+static int isLeapYear(int year)
+{
+    return ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0));
+}
+
+static int daysInMonth(int month, int year)
+{
+    static const int days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (month < 1 || month > 12)
+    {
+        return 0;
+    }
+    if (month == 2 && isLeapYear(year))
+    {
+        return 29;
+    }
+    return days[month - 1];
+}
+
+int parseDate(const char *value, struct Date *date)
+{
+    int month;
+    int day;
+    int year;
+
+    if (sscanf(value, "%d/%d/%d", &month, &day, &year) != 3)
+    {
+        return 0;
+    }
+    if (year < 1900 || year > 3000)
+    {
+        return 0;
+    }
+    if (day < 1 || day > daysInMonth(month, year))
+    {
+        return 0;
+    }
+
+    date->month = month;
+    date->day = day;
+    date->year = year;
+    return 1;
+}
+
+void formatDate(const struct Date *date, char *buffer, size_t size)
+{
+    snprintf(buffer, size, "%02d/%02d/%04d", date->month, date->day, date->year);
+}
+
+void addYears(const struct Date *input, int years, struct Date *output)
+{
+    *output = *input;
+    output->year += years;
+    if (output->month == 2 && output->day == 29 && !isLeapYear(output->year))
+    {
+        output->day = 28;
+    }
+}
+
+int isValidAccountType(const char *accountType)
+{
+    return strcmp(accountType, "savings") == 0 ||
+           strcmp(accountType, "current") == 0 ||
+           strcmp(accountType, "fixed01") == 0 ||
+           strcmp(accountType, "fixed02") == 0 ||
+           strcmp(accountType, "fixed03") == 0;
+}
+
+int isFixedAccountType(const char *accountType)
+{
+    return strcmp(accountType, "fixed01") == 0 ||
+           strcmp(accountType, "fixed02") == 0 ||
+           strcmp(accountType, "fixed03") == 0;
+}
+
+int loadRecords(struct Record **records, size_t *count)
+{
+    FILE *file;
+    struct Record *items;
+    size_t size;
+    size_t capacity;
+
+    *records = NULL;
+    *count = 0;
+
+    file = fopen(RECORDS_FILE, "r");
+    if (!file)
+    {
+        return 1;
+    }
+
+    items = NULL;
+    size = 0;
+    capacity = 0;
+
+    while (1)
+    {
+        struct Record record;
+        int matched = fscanf(
+            file,
+            "%d %d %63s %d %d/%d/%d %63s %31s %lf %15s",
+            &record.id,
+            &record.userId,
+            record.username,
+            &record.accountId,
+            &record.creationDate.month,
+            &record.creationDate.day,
+            &record.creationDate.year,
+            record.country,
+            record.phone,
+            &record.balance,
+            record.accountType);
+
+        if (matched == EOF)
+        {
+            break;
+        }
+
+        if (matched != 11)
+        {
+            char discard[512];
+            if (!fgets(discard, sizeof(discard), file))
+            {
+                break;
+            }
+            continue;
+        }
+
+        normalizeAccountType(record.accountType);
+
+        if (size == capacity)
+        {
+            struct Record *tmp;
+            capacity = (capacity == 0) ? 16 : capacity * 2;
+            tmp = (struct Record *)realloc(items, capacity * sizeof(*items));
+            if (!tmp)
+            {
+                free(items);
+                fclose(file);
+                return 0;
+            }
+            items = tmp;
+        }
+
+        items[size++] = record;
+    }
+
+    fclose(file);
+    *records = items;
+    *count = size;
+    return 1;
+}
+
+int saveRecords(const struct Record *records, size_t count)
+{
+    FILE *file;
+    size_t i;
+    const char *tmpPath = "data/records.txt.tmp";
+
+    file = fopen(tmpPath, "w");
+    if (!file)
+    {
+        return 0;
+    }
+
+    for (i = 0; i < count; ++i)
+    {
+        fprintf(file, "%d %d %s %d %02d/%02d/%04d %s %s %.2f %s\n",
+                records[i].id,
+                records[i].userId,
+                records[i].username,
+                records[i].accountId,
+                records[i].creationDate.month,
+                records[i].creationDate.day,
+                records[i].creationDate.year,
+                records[i].country,
+                records[i].phone,
+                records[i].balance,
+                records[i].accountType);
+    }
+
+    fclose(file);
+    remove(RECORDS_FILE);
+    if (rename(tmpPath, RECORDS_FILE) != 0)
+    {
+        remove(tmpPath);
+        return 0;
+    }
+    return 1;
+}
+
+int appendRecord(const struct Record *record)
+{
+    FILE *file = fopen(RECORDS_FILE, "a");
+    if (!file)
+    {
+        return 0;
+    }
+
+    fprintf(file, "%d %d %s %d %02d/%02d/%04d %s %s %.2f %s\n",
+            record->id,
+            record->userId,
+            record->username,
+            record->accountId,
+            record->creationDate.month,
+            record->creationDate.day,
+            record->creationDate.year,
+            record->country,
+            record->phone,
+            record->balance,
+            record->accountType);
+
+    fclose(file);
+    return 1;
+}
+
+int getNextRecordId(const struct Record *records, size_t count)
+{
+    size_t i;
+    int maxId = -1;
+
+    for (i = 0; i < count; ++i)
+    {
+        if (records[i].id > maxId)
+        {
+            maxId = records[i].id;
+        }
+    }
+    return maxId + 1;
+}
+
+int findRecordIndexByAccountId(const struct Record *records, size_t count, int accountId)
+{
+    size_t i;
+    for (i = 0; i < count; ++i)
+    {
+        if (records[i].accountId == accountId)
+        {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static int findOwnedRecordIndex(const struct Record *records, size_t count, int accountId, int ownerId)
+{
+    int index = findRecordIndexByAccountId(records, count, accountId);
+    if (index < 0)
+    {
+        return -1;
+    }
+    if (records[index].userId != ownerId)
+    {
+        return -1;
+    }
+    return index;
+}
+
+void createNewAcc(struct User user)
+{
+    struct Record *records;
+    size_t count;
+    struct Record record;
+    char dateInput[64];
+    char type[16];
+
+    if (!loadRecords(&records, &count))
+    {
+        printf("Failed to load records.\n");
+        return;
+    }
+
+    record.accountId = readInt("Enter account ID: ", 1, 2147483647);
+    if (findRecordIndexByAccountId(records, count, record.accountId) >= 0)
+    {
+        printf("Account ID already exists.\n");
+        free(records);
+        return;
+    }
+
+    while (1)
+    {
+        readLine("Enter creation date (mm/dd/yyyy): ", dateInput, sizeof(dateInput));
+        if (parseDate(dateInput, &record.creationDate))
+        {
+            break;
+        }
+        printf("Invalid date format.\n");
+    }
+
+    readLine("Enter country (single word): ", record.country, sizeof(record.country));
+    readLine("Enter phone number: ", record.phone, sizeof(record.phone));
+    record.balance = readDouble("Enter initial deposit amount: ", 0.0);
+
+    while (1)
+    {
+        readLine("Enter account type (savings/current/fixed01/fixed02/fixed03): ", type, sizeof(type));
+        normalizeAccountType(type);
+        if (isValidAccountType(type))
+        {
+            strcpy(record.accountType, type);
+            break;
+        }
+        printf("Invalid account type.\n");
+    }
+
+    record.id = getNextRecordId(records, count);
+    record.userId = user.id;
+    strncpy(record.username, user.name, sizeof(record.username) - 1);
+    record.username[sizeof(record.username) - 1] = '\0';
+
+    if (!appendRecord(&record))
+    {
+        printf("Failed to save account.\n");
+        free(records);
+        return;
+    }
+
+    printf("Account created successfully.\n");
+    free(records);
+}
+
+void updateAccountInformation(struct User user)
+{
+    struct Record *records;
+    size_t count;
+    int accountId;
+    int index;
+    int field;
+
+    if (!loadRecords(&records, &count))
+    {
+        printf("Failed to load records.\n");
+        return;
+    }
+
+    accountId = readInt("Enter account ID to update: ", 1, 2147483647);
+    index = findOwnedRecordIndex(records, count, accountId, user.id);
+    if (index < 0)
+    {
+        printf("Account not found for current user.\n");
+        free(records);
+        return;
+    }
+
+    printf("1. Update country\n");
+    printf("2. Update phone number\n");
+    field = readInt("Choose field to update: ", 1, 2);
+
+    if (field == 1)
+    {
+        readLine("Enter new country: ", records[index].country, sizeof(records[index].country));
+    }
+    else
+    {
+        readLine("Enter new phone number: ", records[index].phone, sizeof(records[index].phone));
+    }
+
+    if (!saveRecords(records, count))
+    {
+        printf("Failed to save updates.\n");
+        free(records);
+        return;
+    }
+
+    printf("Account updated successfully.\n");
+    free(records);
+}
+
+void checkAccountDetails(struct User user)
+{
+    struct Record *records;
+    size_t count;
+    int accountId;
+    int index;
+    struct Record record;
+    char dateBuffer[32];
+
+    if (!loadRecords(&records, &count))
+    {
+        printf("Failed to load records.\n");
+        return;
+    }
+
+    accountId = readInt("Enter account ID: ", 1, 2147483647);
+    index = findOwnedRecordIndex(records, count, accountId, user.id);
+    if (index < 0)
+    {
+        printf("Account not found for current user.\n");
+        free(records);
+        return;
+    }
+
+    record = records[index];
+    formatDate(&record.creationDate, dateBuffer, sizeof(dateBuffer));
+
+    printf("\nAccount details\n");
+    printf("Account ID: %d\n", record.accountId);
+    printf("Owner: %s\n", record.username);
+    printf("Creation date: %s\n", dateBuffer);
+    printf("Country: %s\n", record.country);
+    printf("Phone: %s\n", record.phone);
+    printf("Balance: $%.2f\n", record.balance);
+    printf("Type: %s\n", record.accountType);
+
+    if (strcmp(record.accountType, "current") == 0)
+    {
+        printf("You will not get interests because the account is of type current.\n");
+    }
+    else if (strcmp(record.accountType, "savings") == 0)
+    {
+        double monthlyInterest = record.balance * 0.07 / 12.0;
+        printf("You will get $%.2f as interest on day %d of every month.\n",
+               monthlyInterest,
+               record.creationDate.day);
+    }
+    else
+    {
+        int years = 0;
+        double rate = 0.0;
+        double interest;
+        struct Date payoutDate;
+        char payoutBuffer[32];
+
+        if (strcmp(record.accountType, "fixed01") == 0)
+        {
+            years = 1;
+            rate = 0.04;
+        }
+        else if (strcmp(record.accountType, "fixed02") == 0)
+        {
+            years = 2;
+            rate = 0.05;
+        }
+        else if (strcmp(record.accountType, "fixed03") == 0)
+        {
+            years = 3;
+            rate = 0.08;
+        }
+
+        interest = record.balance * rate * years;
+        addYears(&record.creationDate, years, &payoutDate);
+        formatDate(&payoutDate, payoutBuffer, sizeof(payoutBuffer));
+
+        printf("You will get $%.2f as interest on %s.\n", interest, payoutBuffer);
+    }
+
+    free(records);
+}
+
+void checkAllAccounts(struct User user)
+{
+    struct Record *records;
+    size_t count;
+    size_t i;
+    int found = 0;
+
+    if (!loadRecords(&records, &count))
+    {
+        printf("Failed to load records.\n");
+        return;
+    }
+
+    printf("\nAccounts owned by %s\n", user.name);
+    for (i = 0; i < count; ++i)
+    {
+        char dateBuffer[32];
+        if (records[i].userId != user.id)
+        {
+            continue;
+        }
+
+        found = 1;
+        formatDate(&records[i].creationDate, dateBuffer, sizeof(dateBuffer));
+        printf("-------------------------------\n");
+        printf("Account ID: %d\n", records[i].accountId);
+        printf("Creation date: %s\n", dateBuffer);
+        printf("Country: %s\n", records[i].country);
+        printf("Phone: %s\n", records[i].phone);
+        printf("Balance: $%.2f\n", records[i].balance);
+        printf("Type: %s\n", records[i].accountType);
+    }
+
+    if (!found)
+    {
+        printf("No accounts found.\n");
+    }
+
+    free(records);
+}
+
+void makeTransaction(struct User user)
+{
+    struct Record *records;
+    size_t count;
+    int accountId;
+    int index;
+    int action;
+    double amount;
+
+    if (!loadRecords(&records, &count))
+    {
+        printf("Failed to load records.\n");
+        return;
+    }
+
+    accountId = readInt("Enter account ID: ", 1, 2147483647);
+    index = findOwnedRecordIndex(records, count, accountId, user.id);
+    if (index < 0)
+    {
+        printf("Account not found for current user.\n");
+        free(records);
+        return;
+    }
+
+    if (isFixedAccountType(records[index].accountType))
+    {
+        printf("Transactions are not allowed for fixed account types.\n");
+        free(records);
+        return;
+    }
+
+    printf("1. Deposit\n");
+    printf("2. Withdraw\n");
+    action = readInt("Choose transaction type: ", 1, 2);
+    amount = readDouble("Enter amount: ", 0.01);
+
+    if (action == 1)
+    {
+        records[index].balance += amount;
+    }
+    else
+    {
+        if (amount > records[index].balance)
+        {
+            printf("Insufficient balance.\n");
+            free(records);
+            return;
+        }
+        records[index].balance -= amount;
+    }
+
+    if (!saveRecords(records, count))
+    {
+        printf("Failed to save transaction.\n");
+        free(records);
+        return;
+    }
+
+    printf("Transaction successful. New balance: $%.2f\n", records[index].balance);
+    free(records);
+}
+
+void removeExistingAccount(struct User user)
+{
+    struct Record *records;
+    size_t count;
+    int accountId;
+    int index;
+    size_t i;
+
+    if (!loadRecords(&records, &count))
+    {
+        printf("Failed to load records.\n");
+        return;
+    }
+
+    accountId = readInt("Enter account ID to remove: ", 1, 2147483647);
+    index = findOwnedRecordIndex(records, count, accountId, user.id);
+    if (index < 0)
+    {
+        printf("Account not found for current user.\n");
+        free(records);
+        return;
+    }
+
+    for (i = (size_t)index; i + 1 < count; ++i)
+    {
+        records[i] = records[i + 1];
+    }
+    count--;
+
+    if (!saveRecords(records, count))
+    {
+        printf("Failed to remove account.\n");
+        free(records);
+        return;
+    }
+
+    printf("Account removed successfully.\n");
+    free(records);
+}
+
+void transferOwnership(struct User user)
+{
+    struct Record *records;
+    size_t count;
+    int accountId;
+    int index;
+    char targetName[64];
+    struct User targetUser;
+
+    if (!loadRecords(&records, &count))
+    {
+        printf("Failed to load records.\n");
+        return;
+    }
+
+    accountId = readInt("Enter account ID to transfer: ", 1, 2147483647);
+    index = findOwnedRecordIndex(records, count, accountId, user.id);
+    if (index < 0)
+    {
+        printf("Account not found for current user.\n");
+        free(records);
+        return;
+    }
+
+    readLine("Enter target username: ", targetName, sizeof(targetName));
+    if (!findUserByName(targetName, &targetUser))
+    {
+        printf("Target user does not exist.\n");
+        free(records);
+        return;
+    }
+
+    if (targetUser.id == user.id)
+    {
+        printf("Account is already owned by this user.\n");
+        free(records);
+        return;
+    }
+
+    records[index].userId = targetUser.id;
+    strncpy(records[index].username, targetUser.name, sizeof(records[index].username) - 1);
+    records[index].username[sizeof(records[index].username) - 1] = '\0';
+
+    if (!saveRecords(records, count))
+    {
+        printf("Failed to transfer ownership.\n");
+        free(records);
+        return;
+    }
+
+    printf("Ownership transferred to %s.\n", targetUser.name);
+    printf("Notification: %s has received account %d.\n", targetUser.name, records[index].accountId);
+    free(records);
+}
