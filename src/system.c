@@ -19,6 +19,80 @@ static void normalizeAccountType(char *accountType)
     }
 }
 
+static int containsWhitespaceToken(const char *text)
+{
+    size_t i;
+    for (i = 0; text[i] != '\0'; ++i)
+    {
+        if (isspace((unsigned char)text[i]))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int isValidCountryInput(const char *country, char *reason, size_t reasonSize)
+{
+    size_t i;
+    size_t len = strlen(country);
+
+    if (len == 0)
+    {
+        snprintf(reason, reasonSize, "country cannot be empty.");
+        return 0;
+    }
+    if (containsWhitespaceToken(country))
+    {
+        snprintf(reason, reasonSize, "country must be a single word (no spaces).");
+        return 0;
+    }
+    if (len > 30)
+    {
+        snprintf(reason, reasonSize, "country must be 30 characters or less.");
+        return 0;
+    }
+
+    for (i = 0; i < len; ++i)
+    {
+        if (!isalpha((unsigned char)country[i]) && country[i] != '-')
+        {
+            snprintf(reason, reasonSize, "country can use letters and '-' only.");
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+static int isValidPhoneInput(const char *phone, char *reason, size_t reasonSize)
+{
+    size_t i;
+    size_t len = strlen(phone);
+
+    if (len == 0)
+    {
+        snprintf(reason, reasonSize, "phone number cannot be empty.");
+        return 0;
+    }
+    if (len < 7 || len > 15)
+    {
+        snprintf(reason, reasonSize, "phone number must be between 7 and 15 digits.");
+        return 0;
+    }
+
+    for (i = 0; i < len; ++i)
+    {
+        if (!isdigit((unsigned char)phone[i]))
+        {
+            snprintf(reason, reasonSize, "phone number must contain digits only.");
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 void trimNewline(char *text)
 {
     size_t len = strlen(text);
@@ -341,18 +415,23 @@ int findRecordIndexByAccountId(const struct Record *records, size_t count, int a
     return -1;
 }
 
-static int findOwnedRecordIndex(const struct Record *records, size_t count, int accountId, int ownerId)
+static int resolveOwnedAccountIndex(const struct Record *records, size_t count, int accountId, int currentUserId, int *indexOut)
 {
     int index = findRecordIndexByAccountId(records, count, accountId);
     if (index < 0)
     {
-        return -1;
+        return 0;
     }
-    if (records[index].userId != ownerId)
+    if (records[index].userId != currentUserId)
     {
         return -1;
     }
-    return index;
+
+    if (indexOut)
+    {
+        *indexOut = index;
+    }
+    return 1;
 }
 
 void createNewAcc(struct User user)
@@ -362,17 +441,18 @@ void createNewAcc(struct User user)
     struct Record record;
     char dateInput[64];
     char type[16];
+    char reason[128];
 
     if (!loadRecords(&records, &count))
     {
-        printf("Failed to load records.\n");
+        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
         return;
     }
 
     record.accountId = readInt("Enter account ID: ", 1, 2147483647);
     if (findRecordIndexByAccountId(records, count, record.accountId) >= 0)
     {
-        printf("Account ID already exists.\n");
+        printf("Validation error: account ID %d already exists. Please choose a unique account ID.\n", record.accountId);
         free(records);
         return;
     }
@@ -384,11 +464,29 @@ void createNewAcc(struct User user)
         {
             break;
         }
-        printf("Invalid date format.\n");
+        printf("Validation error: invalid date '%s'. Use a real date in mm/dd/yyyy format.\n", dateInput);
     }
 
-    readLine("Enter country (single word): ", record.country, sizeof(record.country));
-    readLine("Enter phone number: ", record.phone, sizeof(record.phone));
+    while (1)
+    {
+        readLine("Enter country (single word): ", record.country, sizeof(record.country));
+        if (isValidCountryInput(record.country, reason, sizeof(reason)))
+        {
+            break;
+        }
+        printf("Validation error: %s\n", reason);
+    }
+
+    while (1)
+    {
+        readLine("Enter phone number: ", record.phone, sizeof(record.phone));
+        if (isValidPhoneInput(record.phone, reason, sizeof(reason)))
+        {
+            break;
+        }
+        printf("Validation error: %s\n", reason);
+    }
+
     record.balance = readDouble("Enter initial deposit amount: ", 0.0);
 
     while (1)
@@ -400,7 +498,7 @@ void createNewAcc(struct User user)
             strcpy(record.accountType, type);
             break;
         }
-        printf("Invalid account type.\n");
+        printf("Validation error: '%s' is not a valid account type.\n", type);
     }
 
     record.id = getNextRecordId(records, count);
@@ -410,7 +508,7 @@ void createNewAcc(struct User user)
 
     if (!appendRecord(&record))
     {
-        printf("Failed to save account.\n");
+        printf("System error: failed to write new account to '%s'.\n", RECORDS_FILE);
         free(records);
         return;
     }
@@ -426,18 +524,26 @@ void updateAccountInformation(struct User user)
     int accountId;
     int index;
     int field;
+    int ownershipStatus;
+    char reason[128];
 
     if (!loadRecords(&records, &count))
     {
-        printf("Failed to load records.\n");
+        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
         return;
     }
 
     accountId = readInt("Enter account ID to update: ", 1, 2147483647);
-    index = findOwnedRecordIndex(records, count, accountId, user.id);
-    if (index < 0)
+    ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
+    if (ownershipStatus == 0)
     {
-        printf("Account not found for current user.\n");
+        printf("Validation error: account ID %d does not exist.\n", accountId);
+        free(records);
+        return;
+    }
+    if (ownershipStatus < 0)
+    {
+        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
         free(records);
         return;
     }
@@ -448,16 +554,32 @@ void updateAccountInformation(struct User user)
 
     if (field == 1)
     {
-        readLine("Enter new country: ", records[index].country, sizeof(records[index].country));
+        while (1)
+        {
+            readLine("Enter new country: ", records[index].country, sizeof(records[index].country));
+            if (isValidCountryInput(records[index].country, reason, sizeof(reason)))
+            {
+                break;
+            }
+            printf("Validation error: %s\n", reason);
+        }
     }
     else
     {
-        readLine("Enter new phone number: ", records[index].phone, sizeof(records[index].phone));
+        while (1)
+        {
+            readLine("Enter new phone number: ", records[index].phone, sizeof(records[index].phone));
+            if (isValidPhoneInput(records[index].phone, reason, sizeof(reason)))
+            {
+                break;
+            }
+            printf("Validation error: %s\n", reason);
+        }
     }
 
     if (!saveRecords(records, count))
     {
-        printf("Failed to save updates.\n");
+        printf("System error: failed to save account updates to '%s'.\n", RECORDS_FILE);
         free(records);
         return;
     }
@@ -472,20 +594,27 @@ void checkAccountDetails(struct User user)
     size_t count;
     int accountId;
     int index;
+    int ownershipStatus;
     struct Record record;
     char dateBuffer[32];
 
     if (!loadRecords(&records, &count))
     {
-        printf("Failed to load records.\n");
+        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
         return;
     }
 
     accountId = readInt("Enter account ID: ", 1, 2147483647);
-    index = findOwnedRecordIndex(records, count, accountId, user.id);
-    if (index < 0)
+    ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
+    if (ownershipStatus == 0)
     {
-        printf("Account not found for current user.\n");
+        printf("Validation error: account ID %d does not exist.\n", accountId);
+        free(records);
+        return;
+    }
+    if (ownershipStatus < 0)
+    {
+        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
         free(records);
         return;
     }
@@ -556,7 +685,7 @@ void checkAllAccounts(struct User user)
 
     if (!loadRecords(&records, &count))
     {
-        printf("Failed to load records.\n");
+        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
         return;
     }
 
@@ -582,7 +711,7 @@ void checkAllAccounts(struct User user)
 
     if (!found)
     {
-        printf("No accounts found.\n");
+        printf("No accounts found for user '%s'.\n", user.name);
     }
 
     free(records);
@@ -594,27 +723,34 @@ void makeTransaction(struct User user)
     size_t count;
     int accountId;
     int index;
+    int ownershipStatus;
     int action;
     double amount;
 
     if (!loadRecords(&records, &count))
     {
-        printf("Failed to load records.\n");
+        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
         return;
     }
 
     accountId = readInt("Enter account ID: ", 1, 2147483647);
-    index = findOwnedRecordIndex(records, count, accountId, user.id);
-    if (index < 0)
+    ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
+    if (ownershipStatus == 0)
     {
-        printf("Account not found for current user.\n");
+        printf("Validation error: account ID %d does not exist.\n", accountId);
+        free(records);
+        return;
+    }
+    if (ownershipStatus < 0)
+    {
+        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
         free(records);
         return;
     }
 
     if (isFixedAccountType(records[index].accountType))
     {
-        printf("Transactions are not allowed for fixed account types.\n");
+        printf("Validation error: transactions are not allowed for account type '%s'.\n", records[index].accountType);
         free(records);
         return;
     }
@@ -632,7 +768,9 @@ void makeTransaction(struct User user)
     {
         if (amount > records[index].balance)
         {
-            printf("Insufficient balance.\n");
+            printf("Validation error: insufficient balance. Requested $%.2f, available $%.2f.\n",
+                   amount,
+                   records[index].balance);
             free(records);
             return;
         }
@@ -641,7 +779,7 @@ void makeTransaction(struct User user)
 
     if (!saveRecords(records, count))
     {
-        printf("Failed to save transaction.\n");
+        printf("System error: failed to save transaction to '%s'.\n", RECORDS_FILE);
         free(records);
         return;
     }
@@ -656,19 +794,26 @@ void removeExistingAccount(struct User user)
     size_t count;
     int accountId;
     int index;
+    int ownershipStatus;
     size_t i;
 
     if (!loadRecords(&records, &count))
     {
-        printf("Failed to load records.\n");
+        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
         return;
     }
 
     accountId = readInt("Enter account ID to remove: ", 1, 2147483647);
-    index = findOwnedRecordIndex(records, count, accountId, user.id);
-    if (index < 0)
+    ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
+    if (ownershipStatus == 0)
     {
-        printf("Account not found for current user.\n");
+        printf("Validation error: account ID %d does not exist.\n", accountId);
+        free(records);
+        return;
+    }
+    if (ownershipStatus < 0)
+    {
+        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
         free(records);
         return;
     }
@@ -681,7 +826,7 @@ void removeExistingAccount(struct User user)
 
     if (!saveRecords(records, count))
     {
-        printf("Failed to remove account.\n");
+        printf("System error: failed to persist account removal in '%s'.\n", RECORDS_FILE);
         free(records);
         return;
     }
@@ -696,20 +841,27 @@ void transferOwnership(struct User user)
     size_t count;
     int accountId;
     int index;
+    int ownershipStatus;
     char targetName[64];
     struct User targetUser;
 
     if (!loadRecords(&records, &count))
     {
-        printf("Failed to load records.\n");
+        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
         return;
     }
 
     accountId = readInt("Enter account ID to transfer: ", 1, 2147483647);
-    index = findOwnedRecordIndex(records, count, accountId, user.id);
-    if (index < 0)
+    ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
+    if (ownershipStatus == 0)
     {
-        printf("Account not found for current user.\n");
+        printf("Validation error: account ID %d does not exist.\n", accountId);
+        free(records);
+        return;
+    }
+    if (ownershipStatus < 0)
+    {
+        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
         free(records);
         return;
     }
@@ -717,7 +869,7 @@ void transferOwnership(struct User user)
     readLine("Enter target username: ", targetName, sizeof(targetName));
     if (!findUserByName(targetName, &targetUser))
     {
-        printf("Target user does not exist.\n");
+        printf("Validation error: target username '%s' does not exist.\n", targetName);
         free(records);
         return;
     }

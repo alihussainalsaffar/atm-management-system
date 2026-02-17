@@ -24,6 +24,74 @@ static int containsWhitespace(const char *value)
     return 0;
 }
 
+static int isUsernameValid(const char *name, char *reason, size_t reasonSize)
+{
+    size_t len;
+    if (!name)
+    {
+        snprintf(reason, reasonSize, "username is missing.");
+        return 0;
+    }
+
+    len = strlen(name);
+    if (len == 0)
+    {
+        snprintf(reason, reasonSize, "username cannot be empty.");
+        return 0;
+    }
+    if (containsWhitespace(name))
+    {
+        snprintf(reason, reasonSize, "username cannot contain spaces.");
+        return 0;
+    }
+    if (len < 3)
+    {
+        snprintf(reason, reasonSize, "username must be at least 3 characters.");
+        return 0;
+    }
+    if (len > 30)
+    {
+        snprintf(reason, reasonSize, "username must be 30 characters or less.");
+        return 0;
+    }
+
+    return 1;
+}
+
+static int isPasswordValid(const char *password, char *reason, size_t reasonSize)
+{
+    size_t len;
+    if (!password)
+    {
+        snprintf(reason, reasonSize, "password is missing.");
+        return 0;
+    }
+
+    len = strlen(password);
+    if (len == 0)
+    {
+        snprintf(reason, reasonSize, "password cannot be empty.");
+        return 0;
+    }
+    if (containsWhitespace(password))
+    {
+        snprintf(reason, reasonSize, "password cannot contain spaces.");
+        return 0;
+    }
+    if (len < 6)
+    {
+        snprintf(reason, reasonSize, "password must be at least 6 characters.");
+        return 0;
+    }
+    if (len > 50)
+    {
+        snprintf(reason, reasonSize, "password must be 50 characters or less.");
+        return 0;
+    }
+
+    return 1;
+}
+
 static int getNextUserId(void)
 {
     FILE *file;
@@ -125,19 +193,6 @@ int registerUser(const char *name, const char *password, struct User *outUser)
     FILE *file;
     struct User user;
 
-    if (strlen(name) == 0 || strlen(password) == 0)
-    {
-        return 0;
-    }
-    if (containsWhitespace(name) || containsWhitespace(password))
-    {
-        return 0;
-    }
-    if (findUserByName(name, NULL))
-    {
-        return 0;
-    }
-
     user.id = getNextUserId();
     strncpy(user.name, name, sizeof(user.name) - 1);
     user.name[sizeof(user.name) - 1] = '\0';
@@ -164,18 +219,30 @@ int loginMenu(struct User *loggedUser)
 {
     char name[64];
     char password[64];
+    struct User foundUser;
 
     readLine("Username: ", name, sizeof(name));
     readLine("Password: ", password, sizeof(password));
 
-    if (authenticateUser(name, password, loggedUser))
+    if (!findUserByName(name, &foundUser))
     {
-        printf("Login successful.\n");
-        return 1;
+        printf("Invalid credentials: username '%s' does not exist.\n", name);
+        return 0;
     }
 
-    printf("Invalid username or password.\n");
-    return 0;
+    if (strcmp(foundUser.password, password) != 0)
+    {
+        printf("Invalid credentials: incorrect password for user '%s'.\n", name);
+        return 0;
+    }
+
+    if (loggedUser)
+    {
+        *loggedUser = foundUser;
+    }
+
+    printf("Login successful. Welcome, %s.\n", foundUser.name);
+    return 1;
 }
 
 int registerMenu(void)
@@ -184,20 +251,39 @@ int registerMenu(void)
     char password[64];
     char confirm[64];
     struct User user;
+    char reason[128];
 
     readLine("New username (no spaces): ", name, sizeof(name));
     readLine("New password (no spaces): ", password, sizeof(password));
     readLine("Confirm password: ", confirm, sizeof(confirm));
 
+    if (!isUsernameValid(name, reason, sizeof(reason)))
+    {
+        printf("Registration failed: %s\n", reason);
+        return 0;
+    }
+
+    if (findUserByName(name, NULL))
+    {
+        printf("Registration failed: username '%s' is already taken.\n", name);
+        return 0;
+    }
+
+    if (!isPasswordValid(password, reason, sizeof(reason)))
+    {
+        printf("Registration failed: %s\n", reason);
+        return 0;
+    }
+
     if (strcmp(password, confirm) != 0)
     {
-        printf("Passwords do not match.\n");
+        printf("Registration failed: password confirmation does not match.\n");
         return 0;
     }
 
     if (!registerUser(name, password, &user))
     {
-        printf("Registration failed. Username might already exist or input is invalid.\n");
+        printf("Registration failed: unable to write user data to '%s'.\n", USERS_FILE);
         return 0;
     }
 
