@@ -109,6 +109,18 @@ make
 ./atm.exe
 ```
 
+### Windows PowerShell (recommended in this repo)
+Build manually:
+```powershell
+gcc -std=c11 -Wall -Wextra -Wpedantic -O2 -o atm.exe src/main.c src/auth.c src/system.c
+.\atm.exe
+```
+
+Use launcher script (run/build/exit menu):
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run.ps1
+```
+
 ## Clean Build Artifacts
 
 ```bash
