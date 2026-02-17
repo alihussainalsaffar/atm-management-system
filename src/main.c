@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+
 #include "header.h"
 
 void mainMenu(struct User user)
@@ -8,7 +9,11 @@ void mainMenu(struct User user)
     while (running)
     {
         int option;
-        printf("\n=== ATM Management (%s) ===\n", user.name);
+
+        uiBanner("ATM Management Dashboard");
+        uiInfof("Logged in as: %s", user.name);
+        uiInfof("Storage backend: %s", storageBackendName());
+
         printf("1. Create a new account\n");
         printf("2. Update account information\n");
         printf("3. Check account details\n");
@@ -44,10 +49,11 @@ void mainMenu(struct User user)
             transferOwnership(user);
             break;
         case 8:
+            uiInfof("Logged out from user '%s'.", user.name);
             running = 0;
             break;
         case 9:
-            printf("Goodbye.\n");
+            uiInfof("Goodbye.");
             exit(0);
             break;
         default:
@@ -65,7 +71,9 @@ int main(void)
         int option;
         struct User loggedUser;
 
-        printf("\n=== ATM Management System ===\n");
+        uiBanner("ATM Management System");
+        uiInfof("Storage backend: %s", storageBackendName());
+
         printf("1. Login\n");
         printf("2. Register\n");
         printf("3. Exit\n");
@@ -84,7 +92,7 @@ int main(void)
         }
         else
         {
-            printf("Goodbye.\n");
+            uiInfof("Goodbye.");
             return 0;
         }
     }

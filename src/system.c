@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef USE_SQLITE
+#include <sqlite3.h>
+#endif
+
 #include "header.h"
 
 static void normalizeAccountType(char *accountType)
@@ -116,7 +120,7 @@ void readLine(const char *prompt, char *buffer, size_t size)
         trimNewline(buffer);
         if (strlen(buffer) == 0)
         {
-            printf("Input cannot be empty.\n");
+            uiWarnf("Input cannot be empty.");
             continue;
         }
         return;
@@ -135,12 +139,12 @@ int readInt(const char *prompt, int min, int max)
         value = strtol(line, &end, 10);
         if (*end != '\0')
         {
-            printf("Please enter a valid integer.\n");
+            uiWarnf("Please enter a valid integer.");
             continue;
         }
         if (value < min || value > max)
         {
-            printf("Please enter a value between %d and %d.\n", min, max);
+            uiWarnf("Please enter a value between %d and %d.", min, max);
             continue;
         }
         return (int)value;
@@ -159,12 +163,12 @@ double readDouble(const char *prompt, double minValue)
         value = strtod(line, &end);
         if (*end != '\0')
         {
-            printf("Please enter a valid number.\n");
+            uiWarnf("Please enter a valid number.");
             continue;
         }
         if (value < minValue)
         {
-            printf("Please enter a value greater than or equal to %.2f.\n", minValue);
+            uiWarnf("Please enter a value greater than or equal to %.2f.", minValue);
             continue;
         }
         return value;
@@ -246,86 +250,250 @@ int isFixedAccountType(const char *accountType)
            strcmp(accountType, "fixed03") == 0;
 }
 
+#ifdef USE_SQLITE
+static int sqliteExec(sqlite3 *db, const char *sql)
+{
+    char *errMsg = NULL;
+    int rc = sqlite3_exec(db, sql, NULL, NULL, &errMsg);
+    if (rc != SQLITE_OK)
+    {
+        if (errMsg)
+        {
+            sqlite3_free(errMsg);
+        }
+        return 0;
+    }
+    return 1;
+}
+
+static void copySqlText(char *dest, size_t size, const unsigned char *src)
+{
+    snprintf(dest, size, "%s", src ? (const char *)src : "");
+}
+#endif
+
 int loadRecords(struct Record **records, size_t *count)
 {
-    FILE *file;
-    struct Record *items;
-    size_t size;
-    size_t capacity;
-
     *records = NULL;
     *count = 0;
 
-    file = fopen(RECORDS_FILE, "r");
-    if (!file)
+#ifdef USE_SQLITE
     {
-        return 1;
-    }
+        sqlite3 *db;
+        sqlite3_stmt *stmt;
+        struct Record *items = NULL;
+        size_t size = 0;
+        size_t capacity = 0;
 
-    items = NULL;
-    size = 0;
-    capacity = 0;
-
-    while (1)
-    {
-        struct Record record;
-        int matched = fscanf(
-            file,
-            "%d %d %63s %d %d/%d/%d %63s %31s %lf %15s",
-            &record.id,
-            &record.userId,
-            record.username,
-            &record.accountId,
-            &record.creationDate.month,
-            &record.creationDate.day,
-            &record.creationDate.year,
-            record.country,
-            record.phone,
-            &record.balance,
-            record.accountType);
-
-        if (matched == EOF)
+        if (sqlite3_open(DATABASE_FILE, &db) != SQLITE_OK)
         {
-            break;
+            return 0;
         }
 
-        if (matched != 11)
+        if (sqlite3_prepare_v2(db,
+                               "SELECT id, user_id, username, account_id, creation_month, creation_day, creation_year, country, phone, balance, account_type FROM accounts ORDER BY id;",
+                               -1,
+                               &stmt,
+                               NULL) != SQLITE_OK)
         {
-            char discard[512];
-            if (!fgets(discard, sizeof(discard), file))
+            sqlite3_close(db);
+            return 0;
+        }
+
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+        {
+            struct Record record;
+
+            if (size == capacity)
+            {
+                struct Record *tmp;
+                capacity = (capacity == 0) ? 16 : capacity * 2;
+                tmp = (struct Record *)realloc(items, capacity * sizeof(*items));
+                if (!tmp)
+                {
+                    free(items);
+                    sqlite3_finalize(stmt);
+                    sqlite3_close(db);
+                    return 0;
+                }
+                items = tmp;
+            }
+
+            record.id = sqlite3_column_int(stmt, 0);
+            record.userId = sqlite3_column_int(stmt, 1);
+            copySqlText(record.username, sizeof(record.username), sqlite3_column_text(stmt, 2));
+            record.accountId = sqlite3_column_int(stmt, 3);
+            record.creationDate.month = sqlite3_column_int(stmt, 4);
+            record.creationDate.day = sqlite3_column_int(stmt, 5);
+            record.creationDate.year = sqlite3_column_int(stmt, 6);
+            copySqlText(record.country, sizeof(record.country), sqlite3_column_text(stmt, 7));
+            copySqlText(record.phone, sizeof(record.phone), sqlite3_column_text(stmt, 8));
+            record.balance = sqlite3_column_double(stmt, 9);
+            copySqlText(record.accountType, sizeof(record.accountType), sqlite3_column_text(stmt, 10));
+            normalizeAccountType(record.accountType);
+
+            items[size++] = record;
+        }
+
+        sqlite3_finalize(stmt);
+        sqlite3_close(db);
+
+        *records = items;
+        *count = size;
+        return 1;
+    }
+#else
+    {
+        FILE *file;
+        struct Record *items;
+        size_t size;
+        size_t capacity;
+
+        file = fopen(RECORDS_FILE, "r");
+        if (!file)
+        {
+            return 1;
+        }
+
+        items = NULL;
+        size = 0;
+        capacity = 0;
+
+        while (1)
+        {
+            struct Record record;
+            int matched = fscanf(
+                file,
+                "%d %d %63s %d %d/%d/%d %63s %31s %lf %15s",
+                &record.id,
+                &record.userId,
+                record.username,
+                &record.accountId,
+                &record.creationDate.month,
+                &record.creationDate.day,
+                &record.creationDate.year,
+                record.country,
+                record.phone,
+                &record.balance,
+                record.accountType);
+
+            if (matched == EOF)
             {
                 break;
             }
-            continue;
-        }
 
-        normalizeAccountType(record.accountType);
-
-        if (size == capacity)
-        {
-            struct Record *tmp;
-            capacity = (capacity == 0) ? 16 : capacity * 2;
-            tmp = (struct Record *)realloc(items, capacity * sizeof(*items));
-            if (!tmp)
+            if (matched != 11)
             {
-                free(items);
-                fclose(file);
-                return 0;
+                char discard[512];
+                if (!fgets(discard, sizeof(discard), file))
+                {
+                    break;
+                }
+                continue;
             }
-            items = tmp;
+
+            normalizeAccountType(record.accountType);
+
+            if (size == capacity)
+            {
+                struct Record *tmp;
+                capacity = (capacity == 0) ? 16 : capacity * 2;
+                tmp = (struct Record *)realloc(items, capacity * sizeof(*items));
+                if (!tmp)
+                {
+                    free(items);
+                    fclose(file);
+                    return 0;
+                }
+                items = tmp;
+            }
+
+            items[size++] = record;
         }
 
-        items[size++] = record;
+        fclose(file);
+        *records = items;
+        *count = size;
+        return 1;
     }
-
-    fclose(file);
-    *records = items;
-    *count = size;
-    return 1;
+#endif
 }
 
 int saveRecords(const struct Record *records, size_t count)
 {
+#ifdef USE_SQLITE
+    sqlite3 *db;
+    sqlite3_stmt *stmt = NULL;
+    size_t i;
+    int ok = 1;
+
+    if (sqlite3_open(DATABASE_FILE, &db) != SQLITE_OK)
+    {
+        return 0;
+    }
+
+    if (!sqliteExec(db, "BEGIN IMMEDIATE;"))
+    {
+        sqlite3_close(db);
+        return 0;
+    }
+
+    if (!sqliteExec(db, "DELETE FROM accounts;"))
+    {
+        sqliteExec(db, "ROLLBACK;");
+        sqlite3_close(db);
+        return 0;
+    }
+
+    if (sqlite3_prepare_v2(db,
+                           "INSERT INTO accounts(id, user_id, username, account_id, creation_month, creation_day, creation_year, country, phone, balance, account_type) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11);",
+                           -1,
+                           &stmt,
+                           NULL) != SQLITE_OK)
+    {
+        sqliteExec(db, "ROLLBACK;");
+        sqlite3_close(db);
+        return 0;
+    }
+
+    for (i = 0; i < count; ++i)
+    {
+        sqlite3_bind_int(stmt, 1, records[i].id);
+        sqlite3_bind_int(stmt, 2, records[i].userId);
+        sqlite3_bind_text(stmt, 3, records[i].username, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 4, records[i].accountId);
+        sqlite3_bind_int(stmt, 5, records[i].creationDate.month);
+        sqlite3_bind_int(stmt, 6, records[i].creationDate.day);
+        sqlite3_bind_int(stmt, 7, records[i].creationDate.year);
+        sqlite3_bind_text(stmt, 8, records[i].country, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 9, records[i].phone, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_double(stmt, 10, records[i].balance);
+        sqlite3_bind_text(stmt, 11, records[i].accountType, -1, SQLITE_TRANSIENT);
+
+        if (sqlite3_step(stmt) != SQLITE_DONE)
+        {
+            ok = 0;
+            break;
+        }
+
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+    }
+
+    sqlite3_finalize(stmt);
+
+    if (ok)
+    {
+        ok = sqliteExec(db, "COMMIT;");
+    }
+    else
+    {
+        sqliteExec(db, "ROLLBACK;");
+    }
+
+    sqlite3_close(db);
+    return ok;
+#else
     FILE *file;
     size_t i;
     const char *tmpPath = "data/records.txt.tmp";
@@ -360,10 +528,46 @@ int saveRecords(const struct Record *records, size_t count)
         return 0;
     }
     return 1;
+#endif
 }
 
 int appendRecord(const struct Record *record)
 {
+#ifdef USE_SQLITE
+    sqlite3 *db;
+    sqlite3_stmt *stmt;
+    int ok = 0;
+
+    if (sqlite3_open(DATABASE_FILE, &db) != SQLITE_OK)
+    {
+        return 0;
+    }
+
+    if (sqlite3_prepare_v2(db,
+                           "INSERT INTO accounts(id, user_id, username, account_id, creation_month, creation_day, creation_year, country, phone, balance, account_type) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11);",
+                           -1,
+                           &stmt,
+                           NULL) == SQLITE_OK)
+    {
+        sqlite3_bind_int(stmt, 1, record->id);
+        sqlite3_bind_int(stmt, 2, record->userId);
+        sqlite3_bind_text(stmt, 3, record->username, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 4, record->accountId);
+        sqlite3_bind_int(stmt, 5, record->creationDate.month);
+        sqlite3_bind_int(stmt, 6, record->creationDate.day);
+        sqlite3_bind_int(stmt, 7, record->creationDate.year);
+        sqlite3_bind_text(stmt, 8, record->country, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 9, record->phone, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_double(stmt, 10, record->balance);
+        sqlite3_bind_text(stmt, 11, record->accountType, -1, SQLITE_TRANSIENT);
+
+        ok = (sqlite3_step(stmt) == SQLITE_DONE);
+        sqlite3_finalize(stmt);
+    }
+
+    sqlite3_close(db);
+    return ok;
+#else
     FILE *file = fopen(RECORDS_FILE, "a");
     if (!file)
     {
@@ -385,6 +589,7 @@ int appendRecord(const struct Record *record)
 
     fclose(file);
     return 1;
+#endif
 }
 
 int getNextRecordId(const struct Record *records, size_t count)
@@ -443,16 +648,22 @@ void createNewAcc(struct User user)
     char type[16];
     char reason[128];
 
+    uiSection("Create Account");
+
     if (!loadRecords(&records, &count))
     {
-        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: unable to read account records from '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: unable to read account records from '%s'.", RECORDS_FILE);
+#endif
         return;
     }
 
     record.accountId = readInt("Enter account ID: ", 1, 2147483647);
     if (findRecordIndexByAccountId(records, count, record.accountId) >= 0)
     {
-        printf("Validation error: account ID %d already exists. Please choose a unique account ID.\n", record.accountId);
+        uiErrorf("Validation error: account ID %d already exists. Please choose a unique account ID.", record.accountId);
         free(records);
         return;
     }
@@ -464,7 +675,7 @@ void createNewAcc(struct User user)
         {
             break;
         }
-        printf("Validation error: invalid date '%s'. Use a real date in mm/dd/yyyy format.\n", dateInput);
+        uiErrorf("Validation error: invalid date '%s'. Use a real date in mm/dd/yyyy format.", dateInput);
     }
 
     while (1)
@@ -474,7 +685,7 @@ void createNewAcc(struct User user)
         {
             break;
         }
-        printf("Validation error: %s\n", reason);
+        uiErrorf("Validation error: %s", reason);
     }
 
     while (1)
@@ -484,7 +695,7 @@ void createNewAcc(struct User user)
         {
             break;
         }
-        printf("Validation error: %s\n", reason);
+        uiErrorf("Validation error: %s", reason);
     }
 
     record.balance = readDouble("Enter initial deposit amount: ", 0.0);
@@ -498,7 +709,7 @@ void createNewAcc(struct User user)
             strcpy(record.accountType, type);
             break;
         }
-        printf("Validation error: '%s' is not a valid account type.\n", type);
+        uiErrorf("Validation error: '%s' is not a valid account type.", type);
     }
 
     record.id = getNextRecordId(records, count);
@@ -508,12 +719,16 @@ void createNewAcc(struct User user)
 
     if (!appendRecord(&record))
     {
-        printf("System error: failed to write new account to '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: failed to write new account to '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: failed to write new account to '%s'.", RECORDS_FILE);
+#endif
         free(records);
         return;
     }
 
-    printf("Account created successfully.\n");
+    uiSuccessf("Account %d created successfully.", record.accountId);
     free(records);
 }
 
@@ -527,9 +742,15 @@ void updateAccountInformation(struct User user)
     int ownershipStatus;
     char reason[128];
 
+    uiSection("Update Account Information");
+
     if (!loadRecords(&records, &count))
     {
-        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: unable to read account records from '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: unable to read account records from '%s'.", RECORDS_FILE);
+#endif
         return;
     }
 
@@ -537,13 +758,13 @@ void updateAccountInformation(struct User user)
     ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
     if (ownershipStatus == 0)
     {
-        printf("Validation error: account ID %d does not exist.\n", accountId);
+        uiErrorf("Validation error: account ID %d does not exist.", accountId);
         free(records);
         return;
     }
     if (ownershipStatus < 0)
     {
-        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
+        uiErrorf("Authorization error: account ID %d is not owned by user '%s'.", accountId, user.name);
         free(records);
         return;
     }
@@ -561,7 +782,7 @@ void updateAccountInformation(struct User user)
             {
                 break;
             }
-            printf("Validation error: %s\n", reason);
+            uiErrorf("Validation error: %s", reason);
         }
     }
     else
@@ -573,18 +794,22 @@ void updateAccountInformation(struct User user)
             {
                 break;
             }
-            printf("Validation error: %s\n", reason);
+            uiErrorf("Validation error: %s", reason);
         }
     }
 
     if (!saveRecords(records, count))
     {
-        printf("System error: failed to save account updates to '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: failed to save account updates to '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: failed to save account updates to '%s'.", RECORDS_FILE);
+#endif
         free(records);
         return;
     }
 
-    printf("Account updated successfully.\n");
+    uiSuccessf("Account %d updated successfully.", accountId);
     free(records);
 }
 
@@ -598,9 +823,15 @@ void checkAccountDetails(struct User user)
     struct Record record;
     char dateBuffer[32];
 
+    uiSection("Check Account Details");
+
     if (!loadRecords(&records, &count))
     {
-        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: unable to read account records from '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: unable to read account records from '%s'.", RECORDS_FILE);
+#endif
         return;
     }
 
@@ -608,13 +839,13 @@ void checkAccountDetails(struct User user)
     ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
     if (ownershipStatus == 0)
     {
-        printf("Validation error: account ID %d does not exist.\n", accountId);
+        uiErrorf("Validation error: account ID %d does not exist.", accountId);
         free(records);
         return;
     }
     if (ownershipStatus < 0)
     {
-        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
+        uiErrorf("Authorization error: account ID %d is not owned by user '%s'.", accountId, user.name);
         free(records);
         return;
     }
@@ -633,14 +864,12 @@ void checkAccountDetails(struct User user)
 
     if (strcmp(record.accountType, "current") == 0)
     {
-        printf("You will not get interests because the account is of type current.\n");
+        uiInfof("You will not get interests because the account is of type current.");
     }
     else if (strcmp(record.accountType, "savings") == 0)
     {
         double monthlyInterest = record.balance * 0.07 / 12.0;
-        printf("You will get $%.2f as interest on day %d of every month.\n",
-               monthlyInterest,
-               record.creationDate.day);
+        uiInfof("You will get $%.2f as interest on day %d of every month.", monthlyInterest, record.creationDate.day);
     }
     else
     {
@@ -670,7 +899,7 @@ void checkAccountDetails(struct User user)
         addYears(&record.creationDate, years, &payoutDate);
         formatDate(&payoutDate, payoutBuffer, sizeof(payoutBuffer));
 
-        printf("You will get $%.2f as interest on %s.\n", interest, payoutBuffer);
+        uiInfof("You will get $%.2f as interest on %s.", interest, payoutBuffer);
     }
 
     free(records);
@@ -683,9 +912,15 @@ void checkAllAccounts(struct User user)
     size_t i;
     int found = 0;
 
+    uiSection("List Owned Accounts");
+
     if (!loadRecords(&records, &count))
     {
-        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: unable to read account records from '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: unable to read account records from '%s'.", RECORDS_FILE);
+#endif
         return;
     }
 
@@ -711,7 +946,7 @@ void checkAllAccounts(struct User user)
 
     if (!found)
     {
-        printf("No accounts found for user '%s'.\n", user.name);
+        uiInfof("No accounts found for user '%s'.", user.name);
     }
 
     free(records);
@@ -727,9 +962,15 @@ void makeTransaction(struct User user)
     int action;
     double amount;
 
+    uiSection("Make Transaction");
+
     if (!loadRecords(&records, &count))
     {
-        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: unable to read account records from '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: unable to read account records from '%s'.", RECORDS_FILE);
+#endif
         return;
     }
 
@@ -737,20 +978,20 @@ void makeTransaction(struct User user)
     ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
     if (ownershipStatus == 0)
     {
-        printf("Validation error: account ID %d does not exist.\n", accountId);
+        uiErrorf("Validation error: account ID %d does not exist.", accountId);
         free(records);
         return;
     }
     if (ownershipStatus < 0)
     {
-        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
+        uiErrorf("Authorization error: account ID %d is not owned by user '%s'.", accountId, user.name);
         free(records);
         return;
     }
 
     if (isFixedAccountType(records[index].accountType))
     {
-        printf("Validation error: transactions are not allowed for account type '%s'.\n", records[index].accountType);
+        uiErrorf("Validation error: transactions are not allowed for account type '%s'.", records[index].accountType);
         free(records);
         return;
     }
@@ -768,9 +1009,7 @@ void makeTransaction(struct User user)
     {
         if (amount > records[index].balance)
         {
-            printf("Validation error: insufficient balance. Requested $%.2f, available $%.2f.\n",
-                   amount,
-                   records[index].balance);
+            uiErrorf("Validation error: insufficient balance. Requested $%.2f, available $%.2f.", amount, records[index].balance);
             free(records);
             return;
         }
@@ -779,12 +1018,16 @@ void makeTransaction(struct User user)
 
     if (!saveRecords(records, count))
     {
-        printf("System error: failed to save transaction to '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: failed to save transaction to '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: failed to save transaction to '%s'.", RECORDS_FILE);
+#endif
         free(records);
         return;
     }
 
-    printf("Transaction successful. New balance: $%.2f\n", records[index].balance);
+    uiSuccessf("Transaction successful. New balance: $%.2f", records[index].balance);
     free(records);
 }
 
@@ -797,9 +1040,15 @@ void removeExistingAccount(struct User user)
     int ownershipStatus;
     size_t i;
 
+    uiSection("Remove Existing Account");
+
     if (!loadRecords(&records, &count))
     {
-        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: unable to read account records from '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: unable to read account records from '%s'.", RECORDS_FILE);
+#endif
         return;
     }
 
@@ -807,13 +1056,13 @@ void removeExistingAccount(struct User user)
     ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
     if (ownershipStatus == 0)
     {
-        printf("Validation error: account ID %d does not exist.\n", accountId);
+        uiErrorf("Validation error: account ID %d does not exist.", accountId);
         free(records);
         return;
     }
     if (ownershipStatus < 0)
     {
-        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
+        uiErrorf("Authorization error: account ID %d is not owned by user '%s'.", accountId, user.name);
         free(records);
         return;
     }
@@ -826,12 +1075,16 @@ void removeExistingAccount(struct User user)
 
     if (!saveRecords(records, count))
     {
-        printf("System error: failed to persist account removal in '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: failed to persist account removal in '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: failed to persist account removal in '%s'.", RECORDS_FILE);
+#endif
         free(records);
         return;
     }
 
-    printf("Account removed successfully.\n");
+    uiSuccessf("Account %d removed successfully.", accountId);
     free(records);
 }
 
@@ -845,9 +1098,15 @@ void transferOwnership(struct User user)
     char targetName[64];
     struct User targetUser;
 
+    uiSection("Transfer Ownership");
+
     if (!loadRecords(&records, &count))
     {
-        printf("System error: unable to read account records from '%s'.\n", RECORDS_FILE);
+#ifdef USE_SQLITE
+        uiErrorf("System error: unable to read account records from '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: unable to read account records from '%s'.", RECORDS_FILE);
+#endif
         return;
     }
 
@@ -855,13 +1114,13 @@ void transferOwnership(struct User user)
     ownershipStatus = resolveOwnedAccountIndex(records, count, accountId, user.id, &index);
     if (ownershipStatus == 0)
     {
-        printf("Validation error: account ID %d does not exist.\n", accountId);
+        uiErrorf("Validation error: account ID %d does not exist.", accountId);
         free(records);
         return;
     }
     if (ownershipStatus < 0)
     {
-        printf("Authorization error: account ID %d is not owned by user '%s'.\n", accountId, user.name);
+        uiErrorf("Authorization error: account ID %d is not owned by user '%s'.", accountId, user.name);
         free(records);
         return;
     }
@@ -869,14 +1128,14 @@ void transferOwnership(struct User user)
     readLine("Enter target username: ", targetName, sizeof(targetName));
     if (!findUserByName(targetName, &targetUser))
     {
-        printf("Validation error: target username '%s' does not exist.\n", targetName);
+        uiErrorf("Validation error: target username '%s' does not exist.", targetName);
         free(records);
         return;
     }
 
     if (targetUser.id == user.id)
     {
-        printf("Account is already owned by this user.\n");
+        uiErrorf("Validation error: account is already owned by this user.");
         free(records);
         return;
     }
@@ -887,12 +1146,16 @@ void transferOwnership(struct User user)
 
     if (!saveRecords(records, count))
     {
-        printf("Failed to transfer ownership.\n");
+#ifdef USE_SQLITE
+        uiErrorf("System error: failed to transfer ownership in '%s'.", DATABASE_FILE);
+#else
+        uiErrorf("System error: failed to transfer ownership in '%s'.", RECORDS_FILE);
+#endif
         free(records);
         return;
     }
 
-    printf("Ownership transferred to %s.\n", targetUser.name);
-    printf("Notification: %s has received account %d.\n", targetUser.name, records[index].accountId);
+    uiSuccessf("Ownership transferred to %s.", targetUser.name);
+    uiInfof("Notification: %s has received account %d.", targetUser.name, records[index].accountId);
     free(records);
 }
